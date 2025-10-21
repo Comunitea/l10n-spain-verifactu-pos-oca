@@ -1,3 +1,4 @@
+import logging
 import uuid
 
 from odoo import fields
@@ -6,6 +7,8 @@ from odoo.tests.common import tagged
 
 from odoo.addons.l10n_es_verifactu_oca.tests.common import TestVerifactuCommon
 
+_logger = logging.getLogger(__name__)
+
 
 @tagged("post_install", "-at_install")
 class TestL10nEsVerifactuPOS(TestVerifactuCommon):
@@ -13,7 +16,7 @@ class TestL10nEsVerifactuPOS(TestVerifactuCommon):
     def copy_account(cls, account, default=None):
         suffix_nb = 1
         while True:
-            new_code = "%s.%s" % (account.code, suffix_nb)
+            new_code = f"{account.code}.{suffix_nb}"
             if account.search_count(
                 [("company_id", "=", account.company_id.id), ("code", "=", new_code)]
             ):
@@ -57,14 +60,6 @@ class TestL10nEsVerifactuPOS(TestVerifactuCommon):
                 "journal_id": sale_journal.id,
                 "invoice_journal_id": invoice_sale_journal.id,
                 "iface_l10n_es_simplified_invoice": True,
-                "default_partner_id": cls.env["res.partner"]
-                .create(
-                    {
-                        "name": "Test simplified default customer",
-                        "aeat_simplified_invoice": True,
-                    }
-                )
-                .id,
             }
         )
         cls.company.account_default_pos_receivable_account_id = cls.env[
@@ -115,17 +110,23 @@ class TestL10nEsVerifactuPOS(TestVerifactuCommon):
                 "company_id": cls.env.company.id,
             }
         )
+        (cls.default_journal_cash.pos_payment_method_ids[0].unlink(),)
+        (cls.default_journal_bank.pos_payment_method_ids[0].unlink(),)
         cls.pos_config.write(
-            {"payment_method_ids": [(6, 0, (cls.cash_pm1 + cls.bank_pm1).ids)]}
+            {
+                "payment_method_ids": [
+                    fields.Command.set([cls.cash_pm1[0].id, cls.bank_pm1[0].id])
+                ]
+            }
         )
         cls.pos_config.open_ui()
         cls.pos_session = cls.pos_config.current_session_id
 
         cls.tax_21 = cls.env.ref(
-            f"l10n_es.{cls.company.id}_account_tax_template_s_iva21b"
+            f"account.{cls.company.id}_account_tax_template_s_iva21b"
         )
         cls.tax_10 = cls.env.ref(
-            f"l10n_es.{cls.company.id}_account_tax_template_s_iva10b"
+            f"account.{cls.company.id}_account_tax_template_s_iva10b"
         )
 
     def _create_ui_order_data(self, amount=100, simplified=True):
@@ -137,22 +138,20 @@ class TestL10nEsVerifactuPOS(TestVerifactuCommon):
                 "amount_total": amount * 1.21,
                 "amount_tax": amount * 0.21,
                 "amount_return": 0,
-                "creation_date": fields.Datetime.to_string(fields.Datetime.now()),
+                "date_order": fields.Datetime.to_string(fields.Datetime.now()),
                 "fiscal_position_id": False,
-                "pricelist_id": self.pos_config.available_pricelist_ids[0].id,
+                "pricelist_id": self.pos_config.available_pricelist_ids[:1].id,
                 "lines": [
-                    [
-                        0,
-                        0,
+                    fields.Command.create(
                         {
                             "product_id": self.product.id,
                             "price_unit": amount,
                             "qty": 1,
-                            "tax_ids": [[6, False, self.tax_21.ids]],
+                            "tax_ids": [fields.Command.set(self.tax_21.ids)],
                             "price_subtotal": amount,
                             "price_subtotal_incl": amount * 1.21,
-                        },
-                    ]
+                        }
+                    ),
                 ],
                 "name": "Order 0001",
                 "pos_session_id": self.pos_session.id,

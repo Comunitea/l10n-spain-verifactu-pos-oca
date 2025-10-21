@@ -10,6 +10,11 @@ from odoo.tools import config
 _logger = logging.getLogger(__name__)
 
 VERIFACTU_VALID_POS_STATES = ["paid", "done"]
+PROTECTED_FIELDS = {
+    "date_order": _("order date"),
+    "pos_reference": _("POS reference"),
+    "l10n_es_unique_id": _("simplified invoice number"),
+}
 
 
 class PosOrder(models.Model):
@@ -105,6 +110,7 @@ class PosOrder(models.Model):
 
     @api.depends("fiscal_position_id")
     def _compute_verifactu_registration_key(self):
+        verifactu_key_obj = self.env["verifactu.registration.key"]
         for order in self:
             if order.fiscal_position_id:
                 key = order.fiscal_position_id.verifactu_registration_key
@@ -119,7 +125,6 @@ class PosOrder(models.Model):
                         "01",
                     ),
                 ]
-                verifactu_key_obj = self.env["verifactu.registration.key"]
                 order.verifactu_registration_key = verifactu_key_obj.search(
                     domain, limit=1
                 )
@@ -164,6 +169,7 @@ class PosOrder(models.Model):
         self.ensure_one()
         return self.amount_total < 0
 
+    @api.model
     def _should_send_to_verifactu(self, pos_order):
         return (
             pos_order._is_verifactu_order()
@@ -172,11 +178,13 @@ class PosOrder(models.Model):
         )
 
     def _get_verifactu_document_type(self):
+        self.ensure_one()
         if self._is_refund_order():
             return "R5"  # Refund for simplified invoices
         return "F2"  # Regular simplified invoice for POS orders
 
     def _get_verifactu_description(self):
+        self.ensure_one()
         return self.verifactu_description or self.company_id.verifactu_description
 
     def _get_verifactu_chaining(self):
@@ -185,16 +193,19 @@ class PosOrder(models.Model):
         For POS orders, we use the company-wide chaining like invoices.
         TODO: Allow the user to setup a new chaining for each PoS Config.
         """
+        self.ensure_one()
         return self.company_id.verifactu_chaining_id
 
     def _get_verifactu_previous_hash(self):
         """Get the previous hash from the verifactu invoice entry chain."""
+        self.ensure_one()
         if self.last_verifactu_invoice_entry_id:
             return self.last_verifactu_invoice_entry_id.previous_hash or ""
         return ""
 
     def _get_verifactu_registration_date(self):
         """Get the registration date in ISO 8601 format."""
+        self.ensure_one()
         if not self.verifactu_registration_date:
             return ""
         # Date format must be ISO 8601
@@ -205,31 +216,40 @@ class PosOrder(models.Model):
         )
 
     def _get_document_date(self):
+        self.ensure_one()
         return self.date_order
 
     def _get_document_fiscal_date(self):
+        self.ensure_one()
         return self.date_order
 
+    @api.model
     def _get_valid_document_states(self):
         return VERIFACTU_VALID_POS_STATES
 
     def _get_document_serial_number(self):
+        self.ensure_one()
         return (self.l10n_es_unique_id or self.pos_reference)[0:60]
 
+    @api.model
     def _get_mapping_key(self):
         return "out_invoice"
 
     def _get_verifactu_issuer(self):
+        self.ensure_one()
         return self.company_id.partner_id._parse_aeat_vat_info()[2]
 
     def _get_verifactu_amount_tax(self):
+        self.ensure_one()
         return abs(self.amount_tax)  # VeriFactu uses absolute values
 
     def _get_verifactu_amount_total(self):
+        self.ensure_one()
         return abs(self.amount_total)  # VeriFactu uses absolute values
 
     def _verifactu_get_partner(self):
         """Get the partner for AEAT purposes"""
+        self.ensure_one()
         return (
             self.partner_id.commercial_partner_id
             if self.partner_id
@@ -261,7 +281,7 @@ class PosOrder(models.Model):
             ]
         )
 
-    def _get_verifactu_hash_string(self):
+    def _get_verifactu_hash_string(self, cancel=False):
         """Gets the verifactu hash string"""
         if (
             not self.verifactu_enabled
@@ -324,14 +344,14 @@ class PosOrder(models.Model):
             inv_dict["TipoRectificativa"] = self.verifactu_refund_type
             # Add reference to original order if available
             if self.refunded_order_ids:
-                original_order = self.refunded_order_ids[0]
+                order = self.refunded_order_ids[0]
                 inv_dict["FacturasRectificadas"] = [
                     {
                         "IDFacturaRectificada": {
-                            "IDEmisorFactura": original_order._get_verifactu_issuer(),
-                            "NumSerieFactura": original_order._get_document_serial_number(),
-                            "FechaExpedicionFactura": original_order._change_date_format(
-                                original_order._get_document_date()
+                            "IDEmisorFactura": order._get_verifactu_issuer(),
+                            "NumSerieFactura": order._get_document_serial_number(),
+                            "FechaExpedicionFactura": order._change_date_format(
+                                order._get_document_date()
                             ),
                         }
                     }
@@ -343,6 +363,7 @@ class PosOrder(models.Model):
 
     def _get_verifactu_chaining_invoice_dict(self):
         """Get the chaining invoice dictionary for POS orders using the new system."""
+        self.ensure_one()
         if (
             self.last_verifactu_invoice_entry_id
             and self.last_verifactu_invoice_entry_id.previous_invoice_entry_id
@@ -449,6 +470,7 @@ class PosOrder(models.Model):
         Returns:
             dict: Verifactu tax values
         """
+        self.ensure_one()
         tax = tax_line["tax"]
         tax_base_amount = tax_line["base"]
         if tax.amount_type == "group":
@@ -495,6 +517,7 @@ class PosOrder(models.Model):
             raise UserError(_("There's a mismatch in taxes for RE. Check them."))
         return req_tax
 
+    @api.model
     def _get_verifactu_operation_type(
         self, tax_line, taxes_S1, taxes_S2, taxes_N1, taxes_N2
     ):
@@ -534,10 +557,12 @@ class PosOrder(models.Model):
 
     def _check_verifactu_configuration(self):
         """Check POS order configuration for verifactu"""
+        self.ensure_one()
         if not self.fiscal_position_id:
             raise UserError(
                 _(
-                    "[ID: %(id)d, REF: %(ref)s, INV: %(inv)s] The POS order cannot be sent to "
+                    "[ID: %(id)d, REF: %(ref)s, INV: %(inv)s] "
+                    "The POS order cannot be sent to "
                     "Verifactu because it does not have a fiscal position."
                 )
                 % {
@@ -549,7 +574,8 @@ class PosOrder(models.Model):
         if not self.verifactu_tax_key:
             raise UserError(
                 _(
-                    "[ID: %(id)d, REF: %(ref)s, INV: %(inv)s] The POS order cannot be sent to "
+                    "[ID: %(id)d, REF: %(ref)s, INV: %(inv)s] "
+                    "The POS order cannot be sent to "
                     "Verifactu because it does not have a tax key."
                 )
                 % {
@@ -561,7 +587,8 @@ class PosOrder(models.Model):
         if not self.verifactu_registration_key:
             raise UserError(
                 _(
-                    "[ID: %(id)d, REF: %(ref)s, INV: %(inv)s] The POS order cannot be sent to "
+                    "[ID: %(id)d, REF: %(ref)s, INV: %(inv)s] "
+                    "The POS order cannot be sent to "
                     "Verifactu because it does not have a registration key."
                 )
                 % {
@@ -574,7 +601,8 @@ class PosOrder(models.Model):
         if not self._check_inconsistent_taxes():
             raise UserError(
                 _(
-                    "[ID: %(id)d, REF: %(ref)s, INV: %(inv)s] The POS order cannot be sent to "
+                    "[ID: %(id)d, REF: %(ref)s, INV: %(inv)s] "
+                    "The POS order cannot be sent to "
                     "Verifactu because there are some inconsistent taxes on lines."
                 )
                 % {
@@ -587,7 +615,8 @@ class PosOrder(models.Model):
         if not self._check_all_taxes_mapped():
             raise UserError(
                 _(
-                    "[ID: %(id)d, REF: %(ref)s, INV: %(inv)s] The POS order cannot be sent to "
+                    "[ID: %(id)d, REF: %(ref)s, INV: %(inv)s] "
+                    "The POS order cannot be sent to "
                     "Verifactu because it does not have all taxes mapped."
                 )
                 % {
@@ -600,6 +629,7 @@ class PosOrder(models.Model):
 
     def _check_inconsistent_taxes(self):
         """Check for inconsistent taxes on POS order lines"""
+        self.ensure_one()
         document_date = self._get_document_fiscal_date()
         taxes_S1 = self._get_verifactu_taxes_map(["S1"], document_date)
         taxes_S2 = self._get_verifactu_taxes_map(["S2"], document_date)
@@ -626,6 +656,7 @@ class PosOrder(models.Model):
     def _check_all_taxes_mapped(self):
         """Check if all taxes used in POS order are mapped to verifactu"""
         # Get all taxes used in the order
+        self.ensure_one()
         all_taxes = self.env["account.tax"]
         for line in self.lines:
             all_taxes |= line.tax_ids_after_fiscal_position
@@ -655,12 +686,6 @@ class PosOrder(models.Model):
 
     def write(self, vals):
         """Override write to protect fields once sent to verifactu"""
-        PROTECTED_FIELDS = {
-            "date_order": _("order date"),
-            "pos_reference": _("POS reference"),
-            "l10n_es_unique_id": _("simplified invoice number"),
-        }
-
         modified_protected = set(vals.keys()) & set(PROTECTED_FIELDS.keys())
         if modified_protected:
             for order in self.filtered(
@@ -673,8 +698,9 @@ class PosOrder(models.Model):
                     _(
                         "[ID: %(id)d, REF: %(ref)s, INV: %(inv)s] "
                         "You cannot change the %(fields)s "
-                        "of document already registered at VERI*FACTU. You must cancel the "
-                        "document and create a new one with the correct value."
+                        "of document already registered at VERI*FACTU. "
+                        "You must cancel the document and create a new one "
+                        "with the correct value."
                     )
                     % {
                         "id": order.id,
